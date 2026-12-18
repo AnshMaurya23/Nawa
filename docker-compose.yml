@@ -1,0 +1,11 @@
+services:
+  nawa:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}
+    volumes:
+      - nawa-data:/data
+    restart: unless-stopped
+volumes:
+  nawa-data:

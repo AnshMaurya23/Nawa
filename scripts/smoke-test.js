@@ -1,0 +1,51 @@
+// End-to-end smoke test: boots the server on a temp DB and exercises every feature.
+const os = require('os'), path = require('path'), fs = require('fs');
+process.env.PORT = 3999;
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'nawa-'));
+const server = require('../server');
+const base = 'http://localhost:3999/api';
+let token, failed = 0;
+const call = async (p, method = 'GET', body) => {
+  const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body) });
+  return { status: r.status, data: await r.json() };
+};
+const check = (name, cond) => { console.log((cond ? '✓ ' : '✗ ') + name); if (!cond) failed++; };
+
+(async () => {
+  await new Promise((r) => setTimeout(r, 200));
+  check('health', (await call('/health')).data.ok);
+  const songs = (await call('/songs')).data;
+  check('seeded songs listed', songs.length >= 10);
+  check('search by genre', (await call('/songs?genre=Lo-fi')).data.every((s) => s.genre === 'Lo-fi'));
+  check('search by text', (await call('/songs?q=drift')).data.length === 1);
+  check('likes need login', (await call(`/songs/${songs[0].id}/like`, 'POST')).status === 401);
+  check('weak password rejected', (await call('/auth/register', 'POST', { username: 'tester', password: '123' })).status === 400);
+  const reg = await call('/auth/register', 'POST', { username: 'tester', password: 'secret123' });
+  token = reg.data.token; check('register', !!token);
+  check('duplicate username blocked', (await call('/auth/register', 'POST', { username: 'TESTER', password: 'secret123' })).status === 409);
+  check('login', !!(await call('/auth/login', 'POST', { username: 'tester', password: 'secret123' })).data.token);
+  const like = await call(`/songs/${songs[0].id}/like`, 'POST');
+  check('like toggles on', like.data.liked && like.data.likes === 1);
+  check('like toggles off', !(await call(`/songs/${songs[0].id}/like`, 'POST')).data.liked);
+  const bad = await call('/songs', 'POST', { title: 'X', artist: 'Y', link: 'https://evil.example/x' });
+  check('non-YouTube/Spotify link rejected', bad.status === 400);
+  const yt = await call('/songs', 'POST', { title: 'Test Song', artist: 'Tester', genre: 'Indie', link: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+  check('share song w/ YouTube link', yt.status === 201 && yt.data.provider === 'youtube' && yt.data.embedId === 'dQw4w9WgXcQ');
+  const sp = await call('/songs', 'POST', { title: 'Spot', artist: 'Tester', link: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc' });
+  check('Spotify link parsed', sp.data.provider === 'spotify' && sp.data.embedId === 'track/4uLU6hMCjMI75M1A2tKUQC');
+  const c = await call(`/songs/${songs[1].id}/comments`, 'POST', { text: '<b>hidden gem</b>' });
+  check('comment posted', c.status === 201);
+  check('comments listed', (await call(`/songs/${songs[1].id}/comments`)).data.length === 1);
+  const col = await call('/collections', 'POST', { name: 'Late Night Vibes' });
+  check('collection created', col.status === 201);
+  check('song added to collection', (await call(`/collections/${col.data.id}/songs`, 'POST', { songId: songs[1].id })).data.count === 1);
+  await call(`/songs/${songs.find((s) => s.genre === 'Lo-fi').id}/like`, 'POST');
+  const feed = (await call('/feed')).data;
+  check('feed personalised by liked genre', feed.basedOn[0] === 'Lo-fi' || feed.basedOn.includes('Lo-fi'));
+  check('feed excludes liked/saved songs', feed.songs.every((s) => !s.liked && s.id !== songs[1].id));
+  check('collection delete', (await call(`/collections/${col.data.id}`, 'DELETE')).data.ok);
+  check('unknown api route 404s as JSON', (await call('/nope')).status === 404);
+  const page = await fetch('http://localhost:3999/'); check('frontend served', (await page.text()).includes('Nawa'));
+  console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
+  server.close(); process.exit(failed ? 1 : 0);
+})();

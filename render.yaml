@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: nawa
+    runtime: node
+    plan: starter            # persistent disks need a paid plan; use "free" for a demo (data resets)
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: /var/data
+    disk:
+      name: nawa-data
+      mountPath: /var/data
+      sizeGB: 1
